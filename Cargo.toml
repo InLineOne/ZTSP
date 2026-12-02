@@ -1,0 +1,14 @@
+[package]
+name = "ZTLS_RTSP"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.54.1", features = ["full"] }
+anyhow = "1.0.105"
+retina = "0.4.22"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
+log = "0.4.35"
+futures = "0.3.34"
+eframe = "0.38.0"
