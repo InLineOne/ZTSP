@@ -6,7 +6,7 @@ pub mod picture;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    env_logger::init();
 
     picture::main_windows().await?;
     

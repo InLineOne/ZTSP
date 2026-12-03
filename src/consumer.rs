@@ -1,5 +1,5 @@
 use std::time::Duration;
-use log::debug;
+use log::{debug, info};
 use crate::types::SampleReceiver;
 
 pub async fn render_consumer_loop(mut receivers: Vec<SampleReceiver>) {

@@ -5,3 +5,6 @@ pub const fn load_rtsp_urls<'a>() -> [&'a str; 2] {
     ]
 }
 
+pub fn gpu_device_select(){
+}
+
