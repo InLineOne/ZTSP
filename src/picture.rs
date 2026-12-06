@@ -1,114 +1,96 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
-use eframe::{egui, CreationContext, Frame};
-use crate::types::MonitorApp;
-use eframe::egui::{ColorImage, TextureOptions, Ui, ViewportBuilder};
+
+use eframe::egui;
+use openh264::decoder::Decoder;
+use openh264::formats::YUVSource;
+use tracing::{error, info, warn};
+
+use crate::types::{DecodeSlot, DecodedFrame, SampleReceiver, VideoSample};
 
 pub async fn main_windows() -> anyhow::Result<()> {
-    let native_options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_maximized(true),
-        multisampling: 0,
-        depth_buffer: 0,
-        stencil_buffer: 0,
-        renderer: Default::default(),
-        run_and_return: false,
-        event_loop_builder: None,
-        window_builder: None,
-        centered: false,
-        wgpu_options: Default::default(),
-        persist_window: false,
-        system_font_fallback: false,
-        persistence_path: None,
-        dithering: false,
-        clipboard_shortcuts: false,
-        dispatch_timers_before_paint: false,
-    };
-
-    eframe::run_native(
-        "ZTLS",
-        native_options,
-        Box::new(|x| Ok(Box::new(MonitorApp::new(x)))),
-    )?;
     Ok(())
 }
 
-impl MonitorApp {
-    pub fn new(cc: &CreationContext<'_>) -> Self {
-        let latest = Arc::new(Mutex::new(None));
-        let tx_latest = Arc::clone(&latest);
-        let e_gui_ctx = cc.egui_ctx.clone();
+pub async fn spawn_h264_decode_worker(
+    stream_id: usize,
+    mut rx: SampleReceiver,
+    latest_slot: Arc<Mutex<Option<DecodeSlot>>>,
+    egui_ctx: egui::Context,
+) {
+    thread::spawn(move || {
+        let mut decoder = match Decoder::new() {
+            Ok(dec) => dec,
+            Err(e) => {
+                error!("流 {stream_id} 创建 openh264 软解器失败: {e:?}");
+                return;
+            }
+        };
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                error!("流 {stream_id} 创建解码等待运行时失败: {e}");
+                return;
+            }
+        };
 
-        let _render_state = cc.wgpu_render_state.clone();
+        let mut seq: u64 = 0;
 
-        let _handle = thread::spawn(move || {
-            let mut seq: u64 = 0;
+        rt.block_on(async move {
+            let mut last_ts: Option<i64> = None;
             loop {
-                let nal_chunk: &[u8] = &[];
-                if nal_chunk.is_empty() {
-                    thread::sleep(Duration::from_millis(10));
-                    continue;
+                if rx.changed().await.is_err() {
+                    warn!("流 {stream_id} 发送端已关闭，解码循环退出");
+                    break;
                 }
 
-                let width = 1280u32;
-                let height = 720u32;
-                let rgba = vec![0u8; (width * height * 4) as usize];
+                let sample_opt: Option<VideoSample> = {
+                    let guard = rx.borrow_and_update();
+                    guard.clone()
+                };
 
-                seq += 1;
-
-                if let Ok(mut guard) = tx_latest.lock() {
-                    *guard = Some(crate::types::LatestFrame {
-                        width,
-                        height,
-                        rgba,
-                        seq,
-                    });
-                }
-                e_gui_ctx.request_repaint();
-            }
-        });
-        Self {
-            latest,
-            last_seq: 0,
-            texture: None,
-        }
-    }
-}
-
-impl eframe::App for MonitorApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
-        let maybe_new: Option<(u64, usize, usize, Vec<u8>)> =
-            self.latest.lock().ok().and_then(|guard| {
-                guard.as_ref().and_then(|l| {
-                    if l.seq > self.last_seq {
-                        Some((l.seq, l.width as usize, l.height as usize, l.rgba.clone()))
-                    } else {
-                        None
+                match sample_opt {
+                    None => {
+                        last_ts = None;
                     }
-                })
-            });
-        if let Some((seq, w, h, rgba)) = maybe_new {
-            self.last_seq = seq;
-            let color_img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    Some(sample) => {
+                        if sample.payload.is_empty() || last_ts == Some(sample.timestamp_90k) {
+                            continue;
+                        }
+                        last_ts = Some(sample.timestamp_90k);
 
-            match &mut self.texture {
-                Some(tex) => {
-                    tex.set(color_img, TextureOptions::LINEAR);
+                        match decoder.decode(&sample.payload) {
+                            Ok(Some(yuv)) => {
+                                let (width, height) = yuv.dimensions();
+                                let mut rgba = vec![0u8; width * height * 4];
+                                yuv.write_rgba8(&mut rgba);
+
+                                seq += 1;
+                                if let Ok(mut guard) = latest_slot.lock() {
+                                    *guard = Some(DecodeSlot {
+                                        frame: DecodedFrame {
+                                            width,
+                                            height,
+                                            rgba: Arc::new(rgba),
+                                        },
+                                        seq,
+                                    });
+                                }
+                                egui_ctx.request_repaint();
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                error!("流 {stream_id} H.264 软解失败: {err:?}");
+                            }
+                        }
+                    }
                 }
-                None => {
-                    self.texture =
-                        Some(ui.load_texture("camera_feed", color_img, TextureOptions::LINEAR));
-                }
-            }
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("监控实时预览");
-            if let Some(tex) = &self.texture {
-                let avail = ui.available_size();
-                ui.image((tex.id(), avail));
-            } else {
-                ui.label("No texture");
             }
         });
-    }
+
+        info!("流 {stream_id} picture 软解线程已退出");
+    });
 }
