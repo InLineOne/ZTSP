@@ -13,5 +13,3 @@ tracing-subscriber = "0.3.23"
 futures = "0.3.34"
 eframe = { version = "0.38.0"}
 openh264 = "0.9.10"
-#gpu-video = { version = "0.5.0",features = ["wgpu"] }
-#pollster = "1.0.3"

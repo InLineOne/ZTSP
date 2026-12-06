@@ -101,8 +101,6 @@ async fn connect_and_pull(stream_id: usize, url: Url, tx: &SampleSender) -> anyh
                     payload: frame.data().to_vec(),
                 };
 
-                // info!("stream {} send frame ts={}", stream_id, sample.timestamp_90k);
-
                 let _ = tx.send(Some(sample));
             }
             Ok(Some(Ok(_))) => {}

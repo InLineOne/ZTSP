@@ -3,11 +3,10 @@ use std::thread;
 use tracing::info;
 
 pub mod config;
-pub mod consumer;
+pub mod ui;
 pub mod stream;
 pub mod types;
-mod video_device;
-mod picture;
+pub mod decoder;
 
 use crate::types::{DecodeSlot, SampleReceiver};
 
@@ -55,7 +54,7 @@ fn main() -> anyhow::Result<()> {
             for (stream_id, (rx, slot)) in
                 receivers.into_iter().zip(slots.into_iter()).enumerate()
             {
-                consumer::spawn_h264_decode_worker(
+                decoder::spawn_h264_decode_worker(
                     stream_id,
                     rx,
                     slot,
@@ -63,7 +62,7 @@ fn main() -> anyhow::Result<()> {
                 );
             }
 
-            Ok(Box::new(consumer::MonitorApp::new(app_slots)))
+            Ok(Box::new(ui::MonitorApp::new(app_slots)))
         }),
     )
         .map_err(|e| anyhow::anyhow!("e_frame 运行失败: {e}"))?;
