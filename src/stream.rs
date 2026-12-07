@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use anyhow::{Context};
 use futures::StreamExt;
-use retina::client::{Credentials, PlayOptions, Session, SessionOptions, SetupOptions, TcpTransportOptions, Transport};
+use retina::client::{PlayOptions, Session, SessionOptions, SetupOptions, TcpTransportOptions, Transport};
 use retina::codec::{CodecItem, ParametersRef};
 use tokio::sync::watch;
 use tracing::{error, info};
 use url::Url;
+use crate::config::account_cert;
 use crate::types::{SampleReceiver, SampleSender, VideoSample};
 
 
@@ -51,10 +52,7 @@ pub async fn run_stream_loop(stream_id: usize, url: Url, tx: SampleSender) {
     }
 }
 async fn connect_and_pull(stream_id: usize, url: Url, tx: &SampleSender) -> anyhow::Result<()> {
-    let creds = Credentials {
-        username: "admin".to_string(),
-        password: "Password@12".to_string(),
-    };
+    let creds = account_cert();
 
     let session_options = SessionOptions::default().session_group(Arc::new(retina::client::SessionGroup::default())).creds(Option::from(creds));
     let mut session = Session::describe(url, session_options).await.context("Describe failed")?;

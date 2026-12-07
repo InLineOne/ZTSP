@@ -1,18 +1,19 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tracing::info;
+use crate::config::apply_system_cjk_font;
 
 pub mod config;
-pub mod ui;
+pub mod decoder;
 pub mod stream;
 pub mod types;
-pub mod decoder;
+pub mod ui;
 
 use crate::types::{DecodeSlot, SampleReceiver};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(tracing::Level::INFO)
         .init();
     info!("启动监控预览（纯软解模式）");
 
@@ -39,33 +40,28 @@ fn main() -> anyhow::Result<()> {
     });
 
     let receivers = rx_rx.recv()??;
-    let slots: Vec<Arc<Mutex<Option<DecodeSlot>>>> =
-        (0..receivers.len()).map(|_| Arc::new(Mutex::new(None))).collect();
+    let slots: Vec<Arc<Mutex<Option<DecodeSlot>>>> = (0..receivers.len())
+        .map(|_| Arc::new(Mutex::new(None)))
+        .collect();
     let app_slots = slots.clone();
 
-    let native_options = eframe::NativeOptions::default();
-
+    let native_options = config::native_option();
     eframe::run_native(
         "监控软解预览",
         native_options,
         Box::new(move |cc| {
+            apply_system_cjk_font(&cc.egui_ctx);
             let e_gui_ctx = cc.egui_ctx.clone();
 
-            for (stream_id, (rx, slot)) in
-                receivers.into_iter().zip(slots.into_iter()).enumerate()
+            for (stream_id, (rx, slot)) in receivers.into_iter().zip(slots.into_iter()).enumerate()
             {
-                decoder::spawn_h264_decode_worker(
-                    stream_id,
-                    rx,
-                    slot,
-                    e_gui_ctx.clone(),
-                );
+                decoder::spawn_h264_decode_worker(stream_id, rx, slot, e_gui_ctx.clone());
             }
 
             Ok(Box::new(ui::MonitorApp::new(app_slots)))
         }),
     )
-        .map_err(|e| anyhow::anyhow!("e_frame 运行失败: {e}"))?;
+    .map_err(|e| anyhow::anyhow!("e_frame 运行失败: {e}"))?;
 
     Ok(())
 }

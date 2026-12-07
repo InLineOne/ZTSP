@@ -1,11 +1,12 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use eframe::egui;
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
 use tracing::{error, info, warn};
-use crate::types::{DecodeSlot, DecodedFrame, SampleReceiver, VideoSample};
+use crate::types::{DecodeSlot, DecodedFrame, RgbaPool, SampleReceiver, VideoSample};
 
 pub fn spawn_h264_decode_worker(
     stream_id: usize,
@@ -29,12 +30,13 @@ pub fn spawn_h264_decode_worker(
             Ok(rt) => rt,
             Err(e) => {
                 error!("流 {stream_id} 创建解码等待运行时失败: {e}");
-
                 return;
             }
         };
 
         let mut seq: u64 = 0;
+        let mut pool = RgbaPool::new(3);
+        let mut prev_arc: Option<Arc<Vec<u8>>> = None;
 
         rt.block_on(async move {
             loop {
@@ -43,7 +45,6 @@ pub fn spawn_h264_decode_worker(
                     break;
                 }
 
-                // 只取当前最新一帧，卡顿时自动跳过积压旧帧
                 let sample_opt: Option<VideoSample> = {
                     let guard = rx.borrow_and_update();
                     guard.clone()
@@ -57,32 +58,47 @@ pub fn spawn_h264_decode_worker(
                     continue;
                 }
 
+                // 尝试回收上一帧的缓冲区（若 UI 已释放对该 Arc 的持有）
+                if let Some(arc) = prev_arc.take() {
+                    match Arc::try_unwrap(arc) {
+                        Ok(buf) => pool.recycle(buf),
+                        Err(still_used) => prev_arc = Some(still_used),
+                    }
+                }
+
                 let annex_b = ensure_annex_b(&sample.payload);
 
                 match decoder.decode(&annex_b) {
                     Ok(Some(yuv)) => {
                         let (width, height) = yuv.dimensions();
-                        let mut rgba = vec![0u8; width * height * 4];
+                        let needed = width * height * 4;
+                        let mut rgba = pool.acquire(needed);
                         yuv.write_rgba8(&mut rgba);
+
+                        let rgba_arc = Arc::new(rgba);
+                        // 保留一份弱/强引用用于下轮检测是否可回收
+                        prev_arc = Some(Arc::clone(&rgba_arc));
 
                         seq += 1;
                         if let Ok(mut guard) = latest_slot.lock() {
-                            *guard = Some(DecodeSlot {
+                            // 若 slot 中还有未被 UI 消费的旧帧，替换出来立刻尝试回收
+                            if let Some(old_slot) = guard.replace(DecodeSlot {
                                 frame: DecodedFrame {
                                     width,
                                     height,
-                                    rgba: Arc::new(rgba),
+                                    rgba: rgba_arc,
                                 },
                                 seq,
-                            });
+                            }) {
+                                if let Ok(buf) = Arc::try_unwrap(old_slot.frame.rgba) {
+                                    pool.recycle(buf);
+                                }
+                            }
                         }
                         e_gui_ctx.request_repaint();
                     }
-                    Ok(None) => {
-                        // 需要更多 N_ALU（如 SPS/PPS）才能输出首帧，属正常现象
-                    }
+                    Ok(None) => {}
                     Err(err) => {
-                        // 节流：每 30 次失败才打一次，避免日志刷屏
                         static ERR_CNT: std::sync::atomic::AtomicU64 =
                             std::sync::atomic::AtomicU64::new(0);
                         let n = ERR_CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -128,4 +144,29 @@ fn ensure_annex_b(payload: &[u8]) -> Cow<'_, [u8]> {
         return Cow::Borrowed(payload);
     }
     Cow::Owned(avc_c_to_annex_b(payload))
+}
+
+impl RgbaPool {
+    fn new(max_cap: usize) -> Self {
+        Self {
+            buffers: VecDeque::with_capacity(max_cap),
+            max_cap,
+        }
+    }
+
+    fn acquire(&mut self, required_len: usize) -> Vec<u8> {
+        while let Some(mut buf) = self.buffers.pop_front() {
+            if buf.capacity() >= required_len {
+                buf.resize(required_len, 0);
+                return buf;
+            }
+        }
+        vec![0u8; required_len]
+    }
+
+    fn recycle(&mut self, buf: Vec<u8>) {
+        if self.buffers.len() < self.max_cap {
+            self.buffers.push_back(buf);
+        }
+    }
 }

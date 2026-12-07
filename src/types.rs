@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -23,4 +24,9 @@ pub struct DecodedFrame {
 pub struct DecodeSlot {
     pub frame: DecodedFrame,
     pub seq: u64,
+}
+/// 简易 RGBA 缓冲池：优先复用已释放的 Vec<u8>
+pub struct RgbaPool {
+    pub(crate) buffers: VecDeque<Vec<u8>>,
+    pub(crate) max_cap: usize,
 }
